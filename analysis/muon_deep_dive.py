@@ -88,7 +88,7 @@ def delta_rays_above(t_min_mev, x_gcm2):
     return 0.5 * K_BB * Z_A_W * x_gcm2 * (1 / t_min_mev - 1 / t_max), t_max
 
 
-def main():
+def main_v1():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("outdir")
     ap.add_argument("--max-events", type=int, default=600000, help="per sample")
@@ -190,5 +190,183 @@ def main():
     print(json.dumps(res, indent=1, default=float))
 
 
+PROCESSES = ("knock-on e-", "bremsstrahlung", "pair production", "nuclear")
+
+
+def truth_process(sim_file, z_lo=0.0, z_hi=315.0):
+    """Per Geant4 event of a muon sample simulated with SIM.part.saveProcesses = [muIoni, muBrems, muPairProd,
+    muonNuclear]: the energy [GeV] the muon gave to secondaries inside the ECAL box (z_lo..z_hi, world frame), per
+    process, inferred from the secondaries at each vertex: an e+ at the vertex = pair, a photon = bremsstrahlung, a
+    hadron or nucleus = nuclear, a lone e- = knock-on. Returns {event number: array of 4 energies}."""
+    t = uproot.open(sim_file)["events"]
+    b = "MCParticles/MCParticles."
+    a = t.arrays([b + k for k in ("PDG", "generatorStatus", "vertex.z", "momentum.x", "momentum.y", "momentum.z",
+                                  "mass")] + ["EventHeader/EventHeader.eventNumber"], library="np")
+    out = {}
+    for i in range(len(a[b + "PDG"])):
+        pdg, gen = a[b + "PDG"][i], a[b + "generatorStatus"][i]
+        z = a[b + "vertex.z"][i]
+        p = np.sqrt(a[b + "momentum.x"][i] ** 2 + a[b + "momentum.y"][i] ** 2 + a[b + "momentum.z"][i] ** 2)
+        ek = np.sqrt(p ** 2 + a[b + "mass"][i] ** 2) - a[b + "mass"][i]
+        sec = (gen != 1) & (z > z_lo) & (z < z_hi)
+        e = np.zeros(4)
+        for zv in np.unique(np.round(z[sec], 1)):
+            m = sec & (np.abs(z - zv) < 0.05)
+            ids, en = pdg[m], ek[m].sum()
+            if np.any((np.abs(ids) > 100) & (np.abs(ids) != 2112) | (np.abs(ids) > 1000000000)) or np.any(np.abs(ids) == 2112):
+                e[3] += en
+            elif np.any(ids == -11):
+                e[2] += en
+            elif np.any(ids == 22):
+                e[1] += en
+            else:
+                e[0] += en
+        out[int(a["EventHeader/EventHeader.eventNumber"][i][0])] = e
+    return out
+
+
+def track_counts(tracked_file):
+    """Number of ACTSTracks per event of a file written by reconstruction/tracking/options/run_tracking.py."""
+    import awkward as ak
+    return ak.to_numpy(ak.num(uproot.open(tracked_file)["events"]["ACTSTracks/ACTSTracks.chi2"].array()))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("outdir")
+    ap.add_argument("--max-events", type=int, default=600000, help="per sample")
+    ap.add_argument("--tracks-data", help="the th210 data run tracked with ACTS (run_tracking.py, same event order)")
+    ap.add_argument("--tracks-sim", help="the th210 digitised simulation tracked with ACTS")
+    ap.add_argument("--truth-sim", help="Geant4 output of a muon sample with the muon's secondaries saved")
+    ap.add_argument("--truth-valtree", nargs=2, metavar=("DIGI", "NODIGI"),
+                    help="valtrees of that sample, digitised and undigitised")
+    a = ap.parse_args()
+    if os.path.exists(a.outdir):
+        raise SystemExit(f"{a.outdir} exists")
+    os.makedirs(a.outdir)
+    plt.rcParams.update(ps.RC)
+    res = {}
+    if a.tracks_data and a.tracks_sim:
+        res["acts_veto"] = acts_veto(a, samples()["th210"])
+    if a.truth_sim and a.truth_valtree:
+        res["truth"] = truth_decomposition(a)
+    json.dump(res, open(f"{a.outdir}/muon_deep_dive_v2.json", "w"), indent=1, default=float)
+    print(json.dumps(res, indent=1, default=float))
+
+
+def _track_mask(a, hpl):
+    return ((a["n_layers_hit"] >= 12) & (hpl[:, :3] > 0).all(1) & (hpl[:, -3:] > 0).all(1)
+            & (np.abs(a["bar_x"]) < 60) & (np.abs(a["bar_y"]) < 60))
+
+
+def _excess(path, nmax):
+    a = uproot.open(path)["ecal"].arrays(["event", "nhit_chan", "n_layers_hit", "sum_energy", "bar_x", "bar_y",
+                                          "hits_per_layer"], library="np", entry_stop=nmax)
+    hpl = np.stack([np.asarray(h, float) for h in a["hits_per_layer"]])
+    trk = _track_mask(a, hpl)
+    clean = trk & (a["nhit_chan"] == a["n_layers_hit"])
+    mip = np.median(a["sum_energy"][clean] / a["n_layers_hit"][clean])
+    return {"event": a["event"], "track": trk, "extra": (a["nhit_chan"] - a["n_layers_hit"]).astype(float),
+            "excess": a["sum_energy"] - a["n_layers_hit"] * mip}
+
+
+def acts_veto(a, files):
+    """Data vs digitised simulation with and without 'exactly one ACTS track'."""
+    out = {}
+    s = {}
+    for k, trk_file in (("data", a.tracks_data), ("digi", a.tracks_sim)):
+        n_trk = track_counts(trk_file)
+        x = _excess(files[k], len(n_trk))
+        n = min(len(n_trk), len(x["excess"]))
+        s[k] = {kk: v[:n] for kk, v in x.items()}
+        s[k]["ntrk"] = n_trk[:n]
+    for sel in ("muon track", "muon track, exactly one ACTS track"):
+        r = out[sel] = {}
+        for k in s:
+            m = s[k]["track"] & ((s[k]["ntrk"] == 1) if "one" in sel else True)
+            r[k] = {"tracks": int(m.sum()), "multi_track_fraction": float(((s[k]["ntrk"] >= 2) & s[k]["track"]).sum()
+                                                                            / s[k]["track"].sum()),
+                    "extra_gt": {c: frac(s[k]["extra"][m], c) for c in (10, 30, 60)},
+                    "excess_gt": {c: frac(s[k]["excess"][m], c) for c in (20, 50, 100, 200, 500)},
+                    "tail_slope_20_500": tail_slope(s[k]["excess"][m], 20, 500)}
+        r["pull"] = {f"excess_gt_{c}": (r["digi"]["excess_gt"][c][0] - r["data"]["excess_gt"][c][0]) /
+                     np.hypot(r["digi"]["excess_gt"][c][1], r["data"]["excess_gt"][c][1]) for c in (20, 50, 100, 200, 500)}
+        r["pull"].update({f"extra_gt_{c}": (r["digi"]["extra_gt"][c][0] - r["data"]["extra_gt"][c][0]) /
+                          np.hypot(r["digi"]["extra_gt"][c][1], r["data"]["extra_gt"][c][1]) for c in (10, 30, 60)})
+        sd, ss = r["data"]["tail_slope_20_500"], r["digi"]["tail_slope_20_500"]
+        r["pull"]["tail_slope"] = (ss[0] - sd[0]) / np.hypot(sd[1], ss[1])
+
+    # plot: excess energy with the ACTS selection
+    edges = np.logspace(np.log10(5), np.log10(3000), 36)
+    xc = np.sqrt(edges[1:] * edges[:-1])
+    fig, (ax, axr) = plt.subplots(2, 1, figsize=(7, 6), sharex=True, gridspec_kw={"height_ratios": [2.4, 1]})
+    h = {}
+    for k in s:
+        m = s[k]["track"] & (s[k]["ntrk"] == 1)
+        c, _ = np.histogram(s[k]["excess"][m], edges)
+        h[k] = (c / m.sum(), np.sqrt(c) / m.sum())
+    ps.sim_hist(ax, h["digi"][0], edges, ps.DIGI_STYLE, label="Sim (digitised)", fill=False)
+    ps.data_points(ax, xc, h["data"][0], h["data"][1], edges, label="Data")
+    ax.set_xscale("log"); ax.set_yscale("log"); ax.set_ylabel("Fraction of muon tracks per bin"); ax.legend()
+    ax.set_title("150 GeV muons, th210, exactly one ACTS track", fontsize=9)
+    ok = h["data"][0] > 0
+    r = h["digi"][0][ok] / h["data"][0][ok]
+    er = r * np.hypot(h["digi"][1][ok] / np.maximum(h["digi"][0][ok], 1e-12), h["data"][1][ok] / h["data"][0][ok])
+    axr.errorbar(xc[ok], r, er, fmt="o", ms=3, color=ps.DIGI, lw=1)
+    axr.axhline(1, color="0.5", lw=1); axr.set_ylim(0, 2); axr.set_ylabel("sim / data")
+    axr.set_xlabel("Excess energy along the track [MIP]")
+    fig.tight_layout(); fig.savefig(f"{a.outdir}/excess_energy_one_track.png", dpi=130); plt.close(fig)
+    return out
+
+
+def truth_decomposition(a):
+    """Excess energy of muon tracks split by the process that gave the most energy to secondaries in the ECAL."""
+    tru = truth_process(a.truth_sim)
+    res = {}
+    edges = np.logspace(np.log10(5), np.log10(3000), 26)
+    colors = {"knock-on e-": "#2a4d9b", "bremsstrahlung": "#cc4aa6", "pair production": "#c0392b", "nuclear": "#52514e",
+              "none above 10 MeV": "#9aa3ab"}
+    for lab, path in zip(("digi", "nodigi"), a.truth_valtree):
+        x = _excess(path, None)
+        m = x["track"]
+        ev = x["event"][m]
+        exc = x["excess"][m]
+        e4 = np.array([tru.get(int(e), np.zeros(4)) for e in ev])
+        dom = np.where(e4.sum(1) > 0, e4.argmax(1), 4)
+        names = PROCESSES + ("none above 10 MeV",)
+        r = res[lab] = {"tracks": int(m.sum()), "mip_per_gev_check": {}}
+        for c in (20, 50, 100, 200, 500):
+            sel = exc > c
+            r[f"excess_gt_{c}"] = {"fraction": float(sel.mean()),
+                                   "by_process": {names[j]: float(((dom == j) & sel).sum() / max(sel.sum(), 1))
+                                                  for j in range(5)}}
+        r["secondary_energy_gev"] = {names[j]: float(np.mean(e4[:, j])) if j < 4 else None for j in range(4)}
+        r["prob_secondary_gt_1gev"] = {names[j]: float((e4[:, j] > 1).mean()) for j in range(4)}
+        # visible excess per GeV given to secondaries (events with one dominant process, > 0.5 GeV)
+        tot = e4.sum(1)
+        big = tot > 0.5
+        r["excess_mip_per_gev"] = float(np.median(exc[big] / tot[big])) if big.any() else np.nan
+        if lab == "digi":
+            fig, ax = plt.subplots(figsize=(7, 4.2))
+            bottom = np.zeros(len(edges) - 1)
+            for j, nm in enumerate(names):
+                c, _ = np.histogram(exc[dom == j], edges)
+                f = c / len(exc)
+                ax.bar(edges[:-1], f, width=np.diff(edges), bottom=bottom, align="edge", color=colors[nm],
+                       edgecolor="white", lw=0.4, label=nm)
+                bottom += f
+            ax.set_xscale("log"); ax.set_yscale("log"); ax.set_ylim(1e-4, 0.2)
+            ax.set_xlabel("Excess energy along the track [MIP]"); ax.set_ylabel("Fraction of muon tracks per bin")
+            ax.set_title(f"Geant4 truth, {m.sum()} muon tracks (digitised): what gave the energy", fontsize=9)
+            ax.legend(fontsize=7, ncol=2)
+            fig.tight_layout(); fig.savefig(f"{a.outdir}/excess_by_process.png", dpi=130); plt.close(fig)
+    return res
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    if any(s.startswith("--tracks") or s.startswith("--truth") for s in sys.argv[1:]):
+        main()
+    else:
+        main_v1 = globals()["main_v1"]
+        main_v1()
