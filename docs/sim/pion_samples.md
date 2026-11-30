@@ -1,32 +1,42 @@
 # Pion samples
 
-The equivalent of the test-beam pion runs, to validate the pion simulation, and the pion background at E2. Nothing
-produced yet. Setup: [running_campaigns.md](running_campaigns.md). Everything goes through
-`simulation/campaign/launch_pions.sh` (modes, options and environment in its header); without `--submit` it only writes
-the DAGs (`reco` also creates the empty run folders).
+The test-beam pion runs, with simulated templates to fit their content, and the pion background at E2. Setup:
+[running_campaigns.md](running_campaigns.md). Produced (TB2026-06/Simulation/Processed/): `pion_templates_v1` and
+`pion_E2_v1`; the data runs are in Reconstruction/.
 
-## 1. Equivalent of the data (10, 20, 30 GeV, th210)
+## 1. The pion runs (10, 20, 30 GeV, th210): data and templates
 
-`simulation/campaign/runs_pion.txt`: runs 161, 162 (10 GeV), 164 (20), 165 (30), decoded but not reconstructed.
+`simulation/campaign/runs_pion.txt`: runs 161, 162 (10 GeV), 164 (20), 165 (30).
 
-    bash simulation/campaign/launch_pions.sh reco --submit     # event building + PID
+**They are mostly e±.** Two thirds or more of their events are EM showers (start at once, compact, full energy), which
+a simulated pion makes in less than 1 % of the cases; the MIP-like events are a wide, off-centre halo that behaves like
+muons. So the runs are not simulated as pion runs: e+, pi+ and the muon halo are simulated separately, as templates,
+and the mixture is fitted to the data.
+
+Data reconstruction (event building + PID, then the valtrees), through `simulation/campaign/launch_pions.sh` (modes,
+options and environment in its header; without `--submit` it only writes the DAGs, and `reco` creates the empty run
+folders):
+
+    bash simulation/campaign/launch_pions.sh reco --submit
     bash simulation/campaign/launch_pions.sh valtree           # when it has finished
-    bash simulation/campaign/launch_pions.sh runs              # check the printout: 4 runs; then with --submit
 
-From another account: `DATA_RECO=<your EOS folder>` in the three commands and `--out <your EOS folder>` in `runs`.
+From another account: `DATA_RECO=<your EOS folder>` in both commands. `reco` marks the CONVERT nodes of
+`generate_reco_dag.py` DONE: each of these runs is decoded in one `chunk_0000.root`, but the generator lists every raw
+`.bin_NNNN` file and CONVERT would write chunk_0001... into the shared `rundata_converted_gaudi/`. Do not call the
+generator directly on these runs.
 
-`reco` marks the CONVERT nodes of `generate_reco_dag.py` DONE: each of these runs is decoded in one
-`chunk_0000.root`, but the generator lists every raw `.bin_NNNN` file and CONVERT would write chunk_0001... into the
-shared `rundata_converted_gaudi/`. Do not call the generator directly on these runs.
+Templates, `simulation/campaign/pion_run_templates.txt` (e+ and pi+ per energy, and mu+ for the halo of the 10 GeV runs,
+50k events each). The e+ and pi+ guns share the beam of each run, measured on the entry point (layers 0-2) of its
+EM-like events; they are not tuned run by run (the spot tuning of `make_run_sim_dag.py` cuts on showers):
 
-The gun is tuned per run on the data spot, and the number of events follows the shower-like data events (10 GeV: two
-files). That cut (nhit > 0.5 x p90) was made for electrons: with MIP-like pions, or electrons in the beam, look at
-`closure.tsv` before using the samples.
+    python3 simulation/campaign/make_sim_dag.py --campaign pion_templates_v1 --points simulation/campaign/pion_run_templates.txt \
+        --nevents 50000 --seed-offset 110000000 --dag-dir $PWD/<new folder>   # check the printout; then with --submit
 
-    python3 analysis/run_shapes.py <.../Processed/pion_data_v1> --runs simulation/campaign/runs_pion.txt
+Output: `pid/<name>_{digi,nodigi}/*.valtree.root`. Compare data and templates with the same cuts, on all the events
+(not only the shower-like ones).
 
-(`FINAL_RECO=<DATA_RECO>` if it is not Reconstruction.) It compares shower-like events only; the inclusive
-distributions need their own plots.
+`launch_pions.sh runs` (the same runs simulated with pi+ only, gun tuned on the shower-like events) is the first plan and
+is not used: the shower cut selects the electrons of these runs.
 
 ## 2. Background at E2 (10, 20, 30, 40, 50 GeV, th230)
 
