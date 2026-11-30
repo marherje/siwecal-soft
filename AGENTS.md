@@ -10,6 +10,8 @@ The person using the agent is responsible for what it does.
 - List the files in `git add`; no `git add -A` or `git add .`.
 - Small commits, descriptive messages in English, no AI co-author or attribution lines.
 - Do not touch uncommitted changes that are not yours.
+- `main` is protected: every change goes in its own branch and enters through a pull request that the repository owner
+  reviews and approves, with the CI passing. Do not open, approve or merge pull requests.
 
 ## Data
 
@@ -37,7 +39,8 @@ The person using the agent is responsible for what it does.
 - No personal paths in the code, no second copy of a mapping or calibration table.
 - Plots follow [docs/plot_style.md](docs/plot_style.md).
 - Before calling something done: `./build.sh` (it builds and runs the tests). If the tests were not run, or fail, say so.
-- Changes to the core (`reconstruction/`, `simulation/`, `data_conversion/`, `common/`) go in a branch and a pull request.
+- Changes to the core (`reconstruction/`, `simulation/`, `data_conversion/`, `common/`): the person tells the repository
+  owner before starting.
 
 ## Reporting
 
