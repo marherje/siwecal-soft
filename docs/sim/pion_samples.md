@@ -48,7 +48,10 @@ comparison asks for a change of the simulation:
 Output: `pid/<name>_{digi,nodigi}/*.valtree.root` (hits and shower variables) and `trees/ecal_<name>{,_simple}.root`.
 More statistics: a new campaign and seed offset (the same offset repeats the events), e.g.
 
-    E2_CAMPAIGN=pion_E2_big E2_SEED=90000000 NEVENTS=500000 bash simulation/campaign/launch_pions.sh e2 --out <your EOS folder>
+    E2_CAMPAIGN=pion_E2_v2 E2_SEED=120000000 NEVENTS=500000 bash simulation/campaign/launch_pions.sh e2 --out <your EOS folder>
+
+Offsets already used: 60M muon_v1, 80M pion_E2_v1, 90M muon45_v1, 100M electron_E2_v1, 110M pion_templates_v1,
+120M pion_E2_v2.
 
 Seeds are offset + 1000 x point + chunk: keep to at most 1000 chunks (2M events) per energy, or they repeat between
 points.
