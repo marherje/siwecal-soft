@@ -36,8 +36,8 @@ _DEFAULTS = {
     "data_dir": ["."],
     # The deployed calibration lives on EOS: <calib_dir>/MuonCalib is the official table tree.
     "calib_dir": "/eos/experiment/drdcalo/siw-ecal/TB2026-06/Calib",
-    "geometry_dir": "./mappings",
-    "configs_dir": "./configs/data",
+    "geometry_dir": "./common/mappings",
+    "configs_dir": "./analysis/configs/data",
     "output_dir": "./validation_output",
     "cache_dir": None,
     "pid_dir": None,
