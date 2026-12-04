@@ -53,7 +53,10 @@ from the dropdown or change file at runtime.
 
 - **Event** — 3-D scene + 2-D layer grid + metrics table. Navigate with the
   *Previous*/*Next* buttons or by typing an index. Only events passing the active
-  cuts are reachable.
+  cuts are reachable. **Hit filters** (see below) fade part of the hits *inside*
+  the shown event. The **lin / log** switch sets the energy colour scale of both
+  the 3-D scene and the layer grid; on the log scale, hits with E ≤ 0 take the
+  bottom colour instead of disappearing.
 - **Distributions** — file-level histograms; add **dynamic cuts** by picking
   variables (a `RangeSlider` appears per variable) which also filter the Event
   tab; run **clustering** (K-Means / DBSCAN / GMM / Spectral) on chosen features
@@ -92,6 +95,53 @@ applied; NaN values are left out of the percentile base. The store keeps the
 fraction, not the value it resolves to, so moving the MIP cut re-resolves it
 instead of leaving a stale number. Discrete variables (the slider that snaps to
 its unique values) keep the toggle disabled.
+
+## Hit filters (per-hit, inside one event)
+
+The Event tab carries a third cut widget, above the plots, that cuts **hits**
+instead of events. Pick any per-hit variable and a `RangeSlider` appears, with
+the same `compl.` and `%` checkboxes as the event cuts.
+
+What it selects on is whatever per-hit branches the open file has: the geometry
+(`hit_x`, `hit_y`, `hit_slab`), the signal (`hit_energy`, `hit_hg`, `hit_lg`,
+`hit_w_energy`, `hit_X0`) and, in a `*_dlhit.valcache.root`, the one-class
+per-hit residuals `dlhit_cost` / `dlhit_r` / `dlhit_de` / `dlhit_dx` … — one
+value per hit, in the same order as `hit_energy`.
+
+**The rejected hits are faded, not removed.** They stay on the 3-D scene and on
+the layer grid at ~6% opacity, in the colour they always had (both views keep
+the colour range of *all* the hits, so moving the slider changes a pad's opacity
+and never its colour). That is the whole point: the question these filters
+answer is *"is what survives the core of the shower?"*, and it cannot be answered
+by a plot with nothing left to compare the core against. Tick **hide instead of
+fading** when the ghost itself gets in the way.
+
+The readout next to the checkbox is `core: N / M hits, X% of E`. The energy
+fraction is the number to read: 20% of the hits carrying 95% of the energy is a
+core; 20% of the hits carrying 20% of the energy is just a thinner event.
+
+Two things it deliberately does *not* do:
+
+- **It never changes which events are reachable.** *Prev*/*Next* still walk the
+  events passing the event-level cuts; a hit filter is a way of looking at the
+  event in front of you.
+- **It never touches the metrics table.** Those keep describing the event as it
+  was reconstructed, instead of silently becoming the metrics of a hand-picked
+  subset of its hits. (The **MIP cut** slider is the opposite: it really drops
+  hits and re-reads the metrics for that threshold. The two compose — a hit is
+  drawn solid only if it clears both.)
+
+### Where the percentiles come from
+
+For the event cuts the `%` toggle resolves against the whole file. For the hit
+filters it resolves against a **sample of the file** (the first
+`hit_sample_events` entries, 2000 by default — a few hundred thousand hits, read
+in one columnar uproot pass; an EDM4hep file is read event by event through podio,
+so there the sample stops at 300 events), *not* against the current event. A percentile taken
+event by event would mean a different energy in every event and the selection
+would shift under the *Next* button, which is exactly the comparability the `%`
+toggle exists to provide. The same sample sizes the value-mode sliders, so their
+range does not jump around either.
 
 ## Files without metrics
 

@@ -24,6 +24,8 @@ IDENTIFIER_COLUMNS = ("run", "event", "spill", "bcid", "nhit_chan")
 _THRESHOLD_PREFIXES = {0.5: "mip05", 1.0: "mip1"}
 # Stored as a boolean column (the rest of the scalars are floats).
 _BOOL_COLUMNS = ("is_shower",)
+# Events read frame-by-frame when sampling per-hit values (see ``hit_sample``).
+_EDM4HEP_SAMPLE_EVENTS = 300
 
 
 class Edm4hepEventReader:
@@ -114,6 +116,33 @@ class Edm4hepEventReader:
 
     def all_hits(self) -> dict:
         return self._pid.all_hits()
+
+    def hit_feature_columns(self) -> List[str]:
+        """Per-hit fields usable as *hit filter* variables (what this file has)."""
+        return list(self._pid.perhit_fields())
+
+    def hit_sample(self, names: List[str], max_events: int = 2000):
+        """Flat per-hit arrays over the head of the file, for slider domains.
+
+        Read event by event through podio rather than columnar, so the sample is
+        capped well below the caller's ``max_events``: a few hundred events is
+        already tens of thousands of hits, plenty to size a slider and take a
+        percentile, and reading thousands of frames here would stall the file
+        load. (The legacy ``ecal`` reader has no such limit -- there the same
+        sample is one vectorised uproot read.)
+        """
+        import numpy as np
+        wanted = [n for n in names if n in self._pid.perhit_fields()]
+        if not wanted:
+            return {}
+        stop = min(int(max_events), self.n_events, _EDM4HEP_SAMPLE_EVENTS)
+        chunks = {name: [] for name in wanted}
+        for index in range(stop):
+            hits = self.read_hits(index)
+            for name in wanted:
+                chunks[name].append(np.asarray(hits.get(name, []), dtype=float))
+        return {name: (np.concatenate(parts) if parts else np.empty(0))
+                for name, parts in chunks.items()}
 
     # --------------------------------------------------------------- tracks --
     def n_tracks(self, index: int) -> Optional[int]:

@@ -35,7 +35,10 @@ def _filter_event(event: Event, mask: np.ndarray) -> Event:
         x=_m(event.x), y=_m(event.y), z=_m(event.z),
         slab=_m(event.slab), chip=_m(event.chip), chan=_m(event.chan),
         energy=_m(event.energy), hg=_m(event.hg), lg=_m(event.lg),
-        metrics=event.metrics, tracks=event.tracks,
+        metrics=event.metrics,
+        hits={name: _m(np.asarray(values))
+              for name, values in (event.hits or {}).items()},
+        tracks=event.tracks,
     )
 
 
@@ -52,6 +55,7 @@ class ViewerController:
         self._datasets: Dict[str, EventDataset] = {}
         self._accum_cache: Dict = {}   # (path, token, label) -> accumulated Event
         self._table_cache: Dict = {}   # (path, threshold) -> pd.DataFrame
+        self._hit_sample: Dict = {}    # path -> per-hit sample DataFrame
 
     # ----------------------------------------------------------- file mgmt --
     def list_files(self) -> List[str]:
@@ -144,8 +148,19 @@ class ViewerController:
     # ------------------------------------------------------- event figures --
     def event_figures(self, path: str, index: int, color_clip: bool,
                       hit_threshold: float = 0.0, show_moliere: bool = False,
-                      show_axis: bool = False, show_tracks: bool = False):
-        """``(scene3d_fig, layers2d_fig, metrics_rows, tracks_message)`` for one event."""
+                      show_axis: bool = False, show_tracks: bool = False,
+                      hit_cuts: CutModel = None, hide_filtered: bool = False,
+                      log_color: bool = False):
+        """``(scene3d_fig, layers2d_fig, metrics_rows, tracks_msg, hits_msg)``.
+
+        ``hit_cuts`` are the per-hit filters: they do not remove hits from the
+        event, they mark them so both views draw them nearly transparent (or not
+        at all, with ``hide_filtered``). That is deliberately unlike the MIP cut
+        above, which really does drop hits and re-reads the event metrics -- the
+        hit filters are a way of *looking* at one event, so the metrics keep
+        describing the event as reconstructed rather than silently becoming the
+        metrics of a hand-picked subset.
+        """
         event = self.dataset(path).get_event(index, want_tracks=show_tracks)
         if hit_threshold > 0.0:
             mask = event.energy >= hit_threshold
@@ -153,13 +168,36 @@ class ViewerController:
             table = self._filtered_table(path, hit_threshold)
             event.metrics = (table.iloc[index].to_dict()
                              if index < len(table) else {})
+        dim_mask = self.hit_dim_mask(path, event, hit_cuts)
+        dim_opacity = 0.0 if hide_filtered else self.config.hit_dim_opacity
         scene = self.scene3d.event_figure(
             event, color_clip, show_moliere=show_moliere, show_axis=show_axis,
-            show_tracks=show_tracks)
-        layers = self.layers2d.build(event, color_clip)
+            show_tracks=show_tracks, dim_mask=dim_mask, dim_opacity=dim_opacity,
+            log_color=log_color)
+        layers = self.layers2d.build(
+            event, color_clip, dim_mask=dim_mask,
+            dim_opacity=0.0 if hide_filtered else 2 * self.config.hit_dim_opacity,
+            log_color=log_color)
         rows = self._metric_rows(event)
         tracks_msg = self.tracks_message(path, event)
-        return scene, layers, rows, tracks_msg
+        return scene, layers, rows, tracks_msg, self._hits_message(event, dim_mask)
+
+    @staticmethod
+    def _hits_message(event: Event, dim_mask) -> str:
+        """"core: N / M hits (X% of the energy)" for the hit-filter readout.
+
+        The energy fraction is the number worth reading: keeping 20% of the hits
+        of a shower and 95% of its energy is a core; keeping 20% of both is a
+        thinning-out. Empty when no hit filter is active.
+        """
+        if dim_mask is None or not event.n_hits:
+            return ""
+        keep = ~np.asarray(dim_mask, dtype=bool)
+        energy = np.asarray(event.energy, dtype=float)
+        total = float(np.nansum(energy))
+        kept = float(np.nansum(energy[keep]))
+        share = f", {100 * kept / total:.0f}% of E" if total > 0 else ""
+        return f"core: {int(keep.sum())} / {event.n_hits} hits{share}"
 
     def _metric_rows(self, event) -> List[dict]:
         """Per-event scalar metrics as ``[{variable, value}]`` for the table."""
@@ -251,7 +289,11 @@ class ViewerController:
         df = self._filtered_table(path, hit_threshold)
         if variable not in df.columns:
             return 0.0, 1.0, None
-        col = df[variable].to_numpy(dtype=float)
+        return self._domain_of(df[variable].to_numpy(dtype=float))
+
+    def _domain_of(self, column):
+        """``(lo, hi, values)`` for one column of numbers (see ``variable_domain``)."""
+        col = np.asarray(column, dtype=float)
         col = col[np.isfinite(col)]
         if col.size == 0:
             return 0.0, 1.0, None
@@ -259,6 +301,61 @@ class ViewerController:
         values = (uniq.tolist()
                   if uniq.size <= self.config.discrete_max_unique else None)
         return float(uniq[0]), float(uniq[-1]), values
+
+    # ------------------------------------------------------- per-hit filters --
+    def hit_feature_columns(self, path: str) -> List[str]:
+        """Per-hit variables the hit filters can cut on for this file."""
+        return self.dataset(path).hit_feature_columns()
+
+    def hit_reference(self, path: str) -> pd.DataFrame:
+        """Per-hit sample of the file: the slider domains and the quantile base.
+
+        One row per hit over the head of the file (``hit_sample_events``), built
+        once per path. This -- and not the current event -- is what a per-hit
+        quantile is taken over: a percentile resolved event by event would mean a
+        different cut in every event and would move under the *Next* button,
+        which is exactly the comparability the ``%`` toggle exists to provide.
+        """
+        if path not in self._hit_sample:
+            columns = self.hit_feature_columns(path)
+            with timed("hit_reference (per-hit sample read)") as info:
+                sample = self.dataset(path).hit_sample(
+                    columns, self.config.hit_sample_events)
+                df = pd.DataFrame({name: np.asarray(values, dtype=float)
+                                   for name, values in sample.items()})
+                info["variables"] = len(df.columns)
+                info["hits"] = len(df)
+            self._hit_sample[path] = df
+        return self._hit_sample[path]
+
+    def hit_variable_domain(self, path: str, variable: str,
+                            hit_threshold: float = 0.0):
+        """``(lo, hi, values)`` slider domain of a *per-hit* variable.
+
+        ``hit_threshold`` is accepted (and ignored) so this has the same
+        signature as :meth:`variable_domain` and can be dropped into the same
+        slider builder: the MIP cut drops hits, it does not change the value any
+        surviving hit has, so the domain of a per-hit variable is unaffected.
+        """
+        df = self.hit_reference(path)
+        if variable not in df.columns:
+            return 0.0, 1.0, None
+        return self._domain_of(df[variable].to_numpy(dtype=float))
+
+    def hit_dim_mask(self, path: str, event: Event, cut_model: CutModel):
+        """Per-hit ``True`` = "rejected by the hit filters, draw it faded".
+
+        The cuts run over this event's own hits, with the quantiles resolved
+        against the file-level sample (:meth:`hit_reference`). An empty cut model
+        rejects nothing.
+        """
+        if cut_model is None or cut_model.is_empty or not event.n_hits:
+            return None
+        frame = event.hit_frame()
+        if frame.empty:
+            return None
+        keep = cut_model.mask(frame, self.hit_reference(path))
+        return ~np.asarray(keep, dtype=bool)
 
     # ----------------------------------------------------------- clustering --
     def run_clustering(self, path: str, cut_model: CutModel, features: List[str],

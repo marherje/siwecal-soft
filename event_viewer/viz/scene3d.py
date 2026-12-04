@@ -23,6 +23,8 @@ from typing import List
 import numpy as np
 import plotly.graph_objects as go
 
+from .energy_color import EnergyColor
+
 SILICON_COLOR = "rgba(120, 170, 220, 0.12)"
 TUNGSTEN_COLOR = "rgba(150, 150, 150, 0.04)"   # very transparent absorber slabs
 
@@ -97,37 +99,55 @@ class DetectorScene3D:
     def event_figure(self, event, color_clip: bool = True,
                      threshold=None, show_moliere: bool = False,
                      show_axis: bool = False, show_tracks: bool = False,
-                     hover: bool = True) -> go.Figure:
+                     hover: bool = True, dim_mask=None,
+                     dim_opacity: float = 0.06,
+                     log_color: bool = False) -> go.Figure:
         """Detector geometry + this event's hits coloured by energy.
 
         ``threshold`` (energy, MIP) fades hits *below* it: they are drawn in a
         separate, almost-transparent mesh so the high-energy core -- the shower
         profile -- stands out. ``None`` or ``0`` shows every hit fully opaque.
 
+        ``dim_mask`` fades the same way but on an arbitrary per-hit selection
+        (the Event tab's hit filters, which cut on any per-hit variable, not just
+        energy): ``True`` means "fade this hit". It combines with ``threshold``
+        -- a hit is drawn solid only if it clears both. Fading rather than
+        dropping is the point: the rejected hits stay on screen as a ghost, so
+        you can see whether what survives is the core of the shower or a hole
+        punched through it. ``dim_opacity = 0`` drops them instead, for when the
+        ghost itself is in the way.
+
         ``show_moliere`` overlays the Molière cylinder and ``show_axis`` the
         shower axis, both from the per-event ``bar_x``/``bar_y`` (and ``moliere``)
         metrics stored in the tree. ``show_tracks`` draws the reconstructed
         ACTSTracks (``event.tracks`` -- only populated when the caller asked
         for them, see ``EventDataset.get_event(want_tracks=...)``).
+
+        ``log_color`` colours the hits by ``log10(E)`` instead of ``E``; the
+        colour bar stays labelled in MIP (see :mod:`.energy_color`).
         """
         traces = list(self._base_traces)
         if event is not None and event.n_hits:
             energy = np.asarray(event.energy, dtype=float)
-            cmin, cmax = self._color_range(energy, color_clip)
+            color = EnergyColor(energy, color_clip, log_color)
             if threshold:
                 above = energy >= float(threshold)
             else:
                 above = np.ones(energy.shape, dtype=bool)
+            if dim_mask is not None:
+                dim = np.asarray(dim_mask, dtype=bool)
+                if dim.size == energy.size:
+                    above &= ~dim
             below = ~above
             any_above = bool(above.any())
-            if below.any():
-                faint = self._square_mesh(event, below, cmin, cmax,
-                                          opacity=0.06, showscale=not any_above,
-                                          hover=hover)
+            if below.any() and dim_opacity > 0:
+                faint = self._square_mesh(event, below, color,
+                                          opacity=float(dim_opacity),
+                                          showscale=not any_above, hover=hover)
                 if faint is not None:
                     traces.append(faint)
             if any_above:
-                strong = self._square_mesh(event, above, cmin, cmax,
+                strong = self._square_mesh(event, above, color,
                                            opacity=1.0, showscale=True,
                                            hover=hover)
                 if strong is not None:
@@ -273,18 +293,7 @@ class DetectorScene3D:
                 name=label, hoverinfo="name"))
         return traces
 
-    @staticmethod
-    def _color_range(energy, color_clip):
-        if color_clip:
-            cmin, cmax = 0.0, float(np.nanmax(energy)) if energy.size else 1.0
-        else:
-            cmin = float(np.nanmin(energy)) if energy.size else 0.0
-            cmax = float(np.nanmax(energy)) if energy.size else 1.0
-        if cmax <= cmin:
-            cmax = cmin + 1.0
-        return cmin, cmax
-
-    def _square_mesh(self, event, mask, cmin, cmax, opacity, showscale,
+    def _square_mesh(self, event, mask, color, opacity, showscale,
                      hover: bool = True):
         """One ``Mesh3d`` of pad-sized squares for the hits selected by ``mask``.
 
@@ -326,7 +335,7 @@ class DetectorScene3D:
         ys[:, 0] = y - half; ys[:, 1] = y - half
         ys[:, 2] = y + half; ys[:, 3] = y + half
         zs = np.repeat(z.astype(np.float32), 4)
-        intensity = np.repeat(e.astype(np.float32), 4)
+        intensity = np.repeat(color.transform(e).astype(np.float32), 4)
 
         # 2 triangles per pad: (0,1,2) and (0,2,3), offset by 4 vertices per pad.
         base = np.arange(n, dtype=np.int32) * 4
@@ -337,8 +346,8 @@ class DetectorScene3D:
         kwargs = dict(
             x=xs.ravel(), y=ys.ravel(), z=zs, i=tri_i, j=tri_j, k=tri_k,
             intensity=intensity, colorscale=self.colorscale,
-            cmin=cmin, cmax=cmax, showscale=showscale,
-            colorbar=dict(title="E [MIP]", x=1.02) if showscale else None,
+            cmin=color.cmin, cmax=color.cmax, showscale=showscale,
+            colorbar=color.colorbar(x=1.02) if showscale else None,
             opacity=opacity, flatshading=True, name="hits",
         )
         if hover:
@@ -348,7 +357,11 @@ class DetectorScene3D:
             kwargs["hovertext"] = [lab for lab in labels for _ in range(4)]
             kwargs["hoverinfo"] = "text"
         else:
-            kwargs["hovertemplate"] = "E = %{intensity:.2f} MIP<extra></extra>"
+            # Mesh3d hover has no per-vertex customdata, so on the log scale
+            # the light template can only show what the mesh is coloured by.
+            kwargs["hovertemplate"] = (
+                "log10(E / MIP) = %{intensity:.2f}<extra></extra>" if color.log
+                else "E = %{intensity:.2f} MIP<extra></extra>")
         return go.Mesh3d(**kwargs)
 
     def _wrap(self, traces) -> go.Figure:

@@ -67,6 +67,17 @@ class ViewerConfig:
     # valcache with ``siwecal_validation`` to re-enable the cut on big files).
     max_recompute_events: int = 10000
 
+    # Events read to build the per-hit filters' slider domains and the
+    # distribution their percentiles are taken over. A prefix of the file, not
+    # the whole per-hit payload -- that is gigabytes on a full run, while a few
+    # hundred thousand hits already pin down a range and a percentile.
+    hit_sample_events: int = 2000
+
+    # Opacity of the hits rejected by the per-hit filters. They are faded rather
+    # than removed so the shower they belonged to stays visible around the core
+    # that survived; 0 hides them (the "hide" checkbox).
+    hit_dim_opacity: float = 0.06
+
     # A cut variable with at most this many distinct finite values gets a
     # *discrete* slider (marks snapping to each value, e.g. a layer count or
     # a threshold) instead of a continuous 100-step range slider.

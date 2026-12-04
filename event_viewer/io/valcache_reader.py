@@ -186,6 +186,39 @@ class EventFileReader:
             self._perhit, entry_start=index, entry_stop=index + 1, library="np")
         return {name: arrays[name][0] for name in self._perhit}
 
+    def hit_feature_columns(self) -> List[str]:
+        """Per-hit branches usable as *hit filter* variables.
+
+        Every jagged branch qualifies: the geometry (``hit_x``/``hit_y``), the
+        signal (``hit_energy``, ``hit_hg``, ...) and whatever per-hit quantity the
+        file happens to carry -- e.g. the one-class residuals ``dlhit_*`` of the
+        ``*_dlhit.valcache.root`` files. Nothing here is an identifier the way
+        ``run``/``event`` are at event level: ``hit_slab``/``hit_chip`` are real
+        positions worth filtering on.
+        """
+        return list(self._perhit)
+
+    def hit_sample(self, names: List[str], max_events: int = 2000):
+        """Flat per-hit arrays over the first ``max_events`` entries.
+
+        The sliders of the hit filters need a domain, and a quantile needs a
+        distribution to be a quantile *of*. Both come from here: one bounded,
+        columnar read of the head of the file rather than the whole per-hit
+        payload, which on these runs is gigabytes. A prefix of the file rather
+        than a random sample because uproot reads it as whole baskets -- and the
+        events of a run are not ordered by anything physical, so the head is as
+        representative as any other slice.
+        """
+        wanted = [n for n in names if n in self._perhit]
+        if not wanted:
+            return {}
+        import numpy as np
+        stop = min(int(max_events), self.n_events)
+        arrays = self.tree.arrays(wanted, entry_stop=stop, library="np")
+        return {name: np.concatenate(arrays[name]).astype(float)
+                if len(arrays[name]) else np.empty(0)
+                for name in wanted}
+
     def all_hits(self) -> dict:
         """All events' position/energy per-hit arrays at once (cached).
 

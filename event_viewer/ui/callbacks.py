@@ -11,6 +11,10 @@ Session state lives in light ``dcc.Store``s:
 * ``store-cuts``       : Clustering-tab cuts -- limit that tab's histogram and the
                          events entering the clustering fit. Independent from the
                          Event tab, so the two cut sets never interfere.
+* ``store-hit-cuts``   : Event-tab *per-hit* filters -- which hits of the shown
+                         event are drawn solid and which are faded out. They
+                         never change which events are reachable, so they are
+                         read only by the render callback.
 * ``store-cluster``    : ``{passing: [...], labels: [...]}`` from the last run.
 
 Each cut store has a single writer: its pattern-matching slider callback (resetting
@@ -83,7 +87,7 @@ def _toggled_var(id_type: str):
 
 
 def _cut_slider(controller, path, var, thr, prev, id_type, prev_invert=(),
-                prev_quantile=()):
+                prev_quantile=(), domain=None):
     """One labelled cut slider (discrete if the variable has few unique values,
     otherwise a continuous 100-step range), preserving a previous selection.
 
@@ -96,8 +100,14 @@ def _cut_slider(controller, path, var, thr, prev, id_type, prev_invert=(),
     of the variable's own distribution instead of its value range, so the same
     selection means the same thing across runs of different beam energy. The
     toggle is disabled for discrete variables, where the slider snaps to the
-    unique values and a percentile has no useful meaning."""
-    lo, hi, values = controller.variable_domain(path, var, thr)
+    unique values and a percentile has no useful meaning.
+
+    ``domain`` is the ``(path, var, thr) -> (lo, hi, values)`` lookup the slider
+    is sized from; it defaults to the per-event one and is swapped for
+    ``hit_variable_domain`` by the per-hit filters, which is the only difference
+    between the two widgets."""
+    domain = domain or controller.variable_domain
+    lo, hi, values = domain(path, var, thr)
     discrete = bool(values) and len(values) > 1
     quantile = var in prev_quantile and not discrete
     if quantile:
@@ -158,7 +168,8 @@ def _flagged(ids, values):
 
 def _cut_sliders(controller, cut_vars, path, hit_threshold, cur_values, cur_ids,
                  id_type, cur_invert=None, cur_invert_ids=None,
-                 cur_quantile=None, cur_quantile_ids=None, toggled=None):
+                 cur_quantile=None, cur_quantile_ids=None, toggled=None,
+                 domain=None):
     """Rebuild every cut slider, carrying over existing selections.
 
     ``toggled`` is the variable whose value/quantile mode just changed, if any:
@@ -176,7 +187,7 @@ def _cut_sliders(controller, cut_vars, path, hit_threshold, cur_values, cur_ids,
     prev_invert = _flagged(cur_invert_ids, cur_invert)
     prev_quantile = _flagged(cur_quantile_ids, cur_quantile)
     return [_cut_slider(controller, path, var, thr, prev, id_type, prev_invert,
-                        prev_quantile)
+                        prev_quantile, domain)
             for var in cut_vars]
 
 
@@ -227,6 +238,7 @@ def register_callbacks(app, controller) -> None:
         Output("cut-vars", "options"), Output("cut-vars", "value"),
         Output("ev-dist-var", "options"), Output("ev-dist-var", "value"),
         Output("ev-cut-vars", "options"), Output("ev-cut-vars", "value"),
+        Output("hit-cut-vars", "options"), Output("hit-cut-vars", "value"),
         Output("cluster-features", "options"), Output("cluster-features", "value"),
         Output("scatter-x", "options"), Output("scatter-x", "value"),
         Output("scatter-y", "options"), Output("scatter-y", "value"),
@@ -247,7 +259,7 @@ def register_callbacks(app, controller) -> None:
         empty = []
         if not path:
             return (None, "Select a .root file", empty, None, empty, [],
-                    empty, None, empty, [], empty, [],
+                    empty, None, empty, [], empty, [], empty, [],
                     empty, None, empty, None, None, True, 0)
         try:
             ds = controller.dataset(path)
@@ -255,10 +267,11 @@ def register_callbacks(app, controller) -> None:
             return (no_update, f"Error opening: {error}", empty, no_update,
                     empty, no_update, empty, no_update, empty, no_update,
                     empty, no_update, empty, no_update, empty, no_update,
-                    no_update, no_update, no_update)
+                    empty, no_update, no_update, no_update, no_update)
 
         cols = ds.feature_columns()
         opts = [{"label": c, "value": c} for c in cols]
+        hit_opts = [{"label": c, "value": c} for c in ds.hit_feature_columns()]
         dist_default = "energy" if "energy" in cols else (cols[0] if cols else None)
         x0 = cols[0] if cols else None
         y0 = cols[1] if len(cols) > 1 else x0
@@ -274,7 +287,7 @@ def register_callbacks(app, controller) -> None:
         status = f"{os.path.basename(path)} — {ds.n_events} events — {flag}"
         slider_value = 0 if block_cut else no_update
         return (path, status, opts, dist_default, opts, [],
-                opts, dist_default, opts, [], opts, [],
+                opts, dist_default, opts, [], hit_opts, [], opts, [],
                 opts, x0, opts, y0, None, block_cut, slider_value)
 
     # -------------------------------------------------- hit-energy threshold --
@@ -389,6 +402,58 @@ def register_callbacks(app, controller) -> None:
     def toggle_complement_event(_n_clicks, current):
         return _toggle_all(current)
 
+    # -------------------------------------- Event-tab per-hit filters (page 1) --
+    # A third copy of the cut widget, this one cutting *hits* inside the shown
+    # event rather than events. It writes ``store-hit-cuts``, which only the
+    # render callback reads: nothing here moves the navigation, so it needs no
+    # ``store-pos`` reset and does not invalidate anything. The slider domains
+    # come from ``hit_variable_domain`` (a per-hit sample of the file) instead of
+    # the per-event table -- the sole difference from the two widgets above.
+    @app.callback(
+        Output("hit-cut-sliders", "children"),
+        Input("hit-cut-vars", "value"),
+        Input({"type": "hit-cut-slider-quantile", "index": ALL}, "value"),
+        State("store-file", "data"),
+        State({"type": "hit-cut-slider", "index": ALL}, "value"),
+        State({"type": "hit-cut-slider", "index": ALL}, "id"),
+        State({"type": "hit-cut-slider-invert", "index": ALL}, "value"),
+        State({"type": "hit-cut-slider-invert", "index": ALL}, "id"),
+        State({"type": "hit-cut-slider-quantile", "index": ALL}, "id"),
+    )
+    def build_sliders_hit(cut_vars, cur_quantile, path, cur_values, cur_ids,
+                          cur_invert, cur_invert_ids, cur_quantile_ids):
+        # No MIP threshold: it drops hits, it does not change the value a
+        # surviving hit has, so a per-hit domain does not depend on it.
+        return _cut_sliders(controller, cut_vars, path, 0.0,
+                            cur_values, cur_ids, "hit-cut-slider",
+                            cur_invert, cur_invert_ids,
+                            cur_quantile, cur_quantile_ids,
+                            _toggled_var("hit-cut-slider-quantile"),
+                            domain=controller.hit_variable_domain)
+
+    @app.callback(
+        Output("store-hit-cuts", "data"),
+        Input({"type": "hit-cut-slider", "index": ALL}, "value"),
+        Input({"type": "hit-cut-slider-invert", "index": ALL}, "value"),
+        State({"type": "hit-cut-slider", "index": ALL}, "id"),
+        State({"type": "hit-cut-slider-invert", "index": ALL}, "id"),
+        State({"type": "hit-cut-slider-quantile", "index": ALL}, "value"),
+        State({"type": "hit-cut-slider-quantile", "index": ALL}, "id"),
+    )
+    def update_cuts_hit(values, invert_values, ids, invert_ids,
+                        quantile_values, quantile_ids):
+        return _cuts_from_widgets(values, ids, invert_values, invert_ids,
+                                  quantile_values, quantile_ids)
+
+    @app.callback(
+        Output({"type": "hit-cut-slider-invert", "index": ALL}, "value"),
+        Input("hit-cut-complement-btn", "n_clicks"),
+        State({"type": "hit-cut-slider-invert", "index": ALL}, "value"),
+        prevent_initial_call=True,
+    )
+    def toggle_complement_hit(_n_clicks, current):
+        return _toggle_all(current)
+
     # ---------------------------------------------------------- navigation --
     @app.callback(
         Output("store-pos", "data"),
@@ -441,35 +506,44 @@ def register_callbacks(app, controller) -> None:
         Output("event-input", "value"),
         Output("event-input", "max"),
         Output("tracks-status", "children"),
+        Output("hit-cut-status", "children"),
         Input("store-file", "data"),
         Input("store-pos", "data"),
         Input("store-event-cuts", "data"),
         Input("color-clip", "value"),
+        Input("color-scale", "value"),
         Input("store-hit-threshold", "data"),
         Input("show-overlays", "value"),
+        Input("store-hit-cuts", "data"),
+        Input("hit-cut-hide", "value"),
     )
-    def render_event(path, cur_index, cuts, clip, hit_threshold, overlays):
+    def render_event(path, cur_index, cuts, clip, color_scale, hit_threshold,
+                     overlays, hit_cuts, hide_filtered):
         if not path:
             return (_empty_fig("Load a file"), _empty_fig(), [],
-                    "no file", None, 1, "")
+                    "no file", None, 1, "", "")
         thr = float(hit_threshold or 0.0)
         passing = controller.passing_indices(path, CutModel.from_store(cuts), thr)
         n_pass = len(passing)
         if n_pass == 0:
             return (_empty_fig("No events pass the cuts"), _empty_fig(),
-                    [], "0 events passing cuts", None, 1, "")
+                    [], "0 events passing cuts", None, 1, "", "")
         pos = _pos_of(passing, cur_index)
         index = int(passing[pos])
         color_clip = "clip" in (clip or [])
         overlays = overlays or []
-        scene, layers, rows, tracks_msg = controller.event_figures(
+        scene, layers, rows, tracks_msg, hits_msg = controller.event_figures(
             path, index, color_clip, thr,
             show_moliere="moliere" in overlays, show_axis="axis" in overlays,
-            show_tracks="tracks" in overlays)
+            show_tracks="tracks" in overlays,
+            hit_cuts=CutModel.from_store(hit_cuts),
+            hide_filtered="hide" in (hide_filtered or []),
+            log_color=(color_scale == "log"))
         ds = controller.dataset(path)
         label = (f"event {pos + 1} / {n_pass} passing "
                  f"(entry {index}, {ds.n_events} total)")
-        return scene, layers, rows, label, pos + 1, n_pass, tracks_msg
+        return (scene, layers, rows, label, pos + 1, n_pass, tracks_msg,
+                hits_msg)
 
     # ------------------------------------------------------- distributions --
     @app.callback(

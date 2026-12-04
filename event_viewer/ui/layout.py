@@ -68,6 +68,13 @@ def _event_tab():
                         id="color-clip", options=[
                             {"label": " clip E<0", "value": "clip"}],
                         value=["clip"], style={"display": "inline-block"}),
+                    dcc.RadioItems(
+                        id="color-scale", options=[
+                            {"label": " lin", "value": "lin"},
+                            {"label": " log", "value": "log"}],
+                        value="lin", inline=True,
+                        inputStyle={"marginLeft": "6px"},
+                        style={"display": "inline-block"}),
                     html.Span(id="tracks-status",
                               style={"fontSize": "13px", "color": "#666",
                                      "marginLeft": "8px"}),
@@ -104,6 +111,7 @@ def _event_tab():
                         value=[], style={"display": "inline-block"},
                         inputStyle={"marginRight": "4px", "marginLeft": "10px"}),
                 ]),
+                _hit_filters_section(),
                 _loading(
                     dcc.Graph(id="scene3d", style={"height": "460px"},
                               config=_hires_png("scene3d")),
@@ -127,6 +135,49 @@ def _event_tab():
         # (they live in ``store-event-cuts``); the histogram highlights the part
         # of the distribution kept by the cuts vs the part removed.
         _event_cuts_section(),
+    ])
+
+
+def _hit_filters_section():
+    """Per-hit filters: the same cut widget, applied inside the shown event.
+
+    Two things separate it from the cuts below. It selects *hits*, not events --
+    nothing here changes which events the Prev/Next buttons reach, only how the
+    hits of the current one are drawn. And it does not remove what it rejects: a
+    filtered hit is drawn nearly transparent, so you can see whether the
+    selection kept the core of the shower or carved a hole in it. That is the
+    question it exists to answer, and a plot with the rejected hits deleted
+    cannot answer it -- there is nothing left to compare the core against.
+
+    The variables are whatever per-hit branches the file carries: ``hit_energy``
+    and the geometry always, plus e.g. the one-class per-hit residuals
+    ``dlhit_cost`` / ``dlhit_r`` / ``dlhit_de`` in a ``*_dlhit.valcache.root``.
+    The ``%`` toggle works as it does for the event cuts, with the percentiles
+    taken over a sample of the whole file rather than over the current event --
+    otherwise "the top 10% of hits" would mean a different energy in every event
+    and the selection would shift under the Next button.
+    """
+    return html.Div(style={"marginBottom": "10px", "padding": "8px",
+                           "border": "1px solid #e5e7eb", "borderRadius": "6px"},
+                    children=[
+        html.Div(style={"display": "flex", "gap": "10px",
+                        "alignItems": "baseline", "flexWrap": "wrap"}, children=[
+            html.Span("Hit filters — fade the hits outside the selection",
+                      style={"fontWeight": "600", "fontSize": "13px"}),
+            dcc.Checklist(
+                id="hit-cut-hide",
+                options=[{"label": " hide instead of fading", "value": "hide"}],
+                value=[], style={"fontSize": "11px", "color": "#666"},
+                inputStyle={"marginRight": "3px"}),
+            html.Span(id="hit-cut-status",
+                      style={"fontSize": "12px", "color": "#2563eb"}),
+        ]),
+        dcc.Dropdown(id="hit-cut-vars", multi=True,
+                     placeholder="per-hit variables to filter on "
+                                 "(hit_energy, dlhit_cost, ...)",
+                     style={"marginTop": "6px"}),
+        _complement_bar("hit-cut-complement-btn"),
+        html.Div(id="hit-cut-sliders"),
     ])
 
 
@@ -265,6 +316,7 @@ def build_layout(controller, initial_path: Optional[str] = None) -> html.Div:
         dcc.Store(id="store-pos", data=0),          # position within passing list
         dcc.Store(id="store-event-cuts", data=[]),  # Event tab cuts (nav + hist)
         dcc.Store(id="store-cuts", data=[]),        # Clustering tab cuts (cluster)
+        dcc.Store(id="store-hit-cuts", data=[]),    # Event tab per-hit filters
         dcc.Store(id="store-cluster", data=None),   # {passing:[...], labels:[...]}
         dcc.Store(id="store-hit-threshold", data=0.0),  # hit_energy >= threshold
         dcc.Tabs(id="tabs", value="tab-event", children=[

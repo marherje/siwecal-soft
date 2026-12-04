@@ -39,6 +39,18 @@ class EventDataset:
     def feature_columns(self):
         return self.reader.feature_columns()
 
+    def hit_feature_columns(self):
+        """Per-hit variables offered by the hit filters (``[]`` if the reader
+        predates them)."""
+        columns = getattr(self.reader, "hit_feature_columns", None)
+        return list(columns()) if columns else []
+
+    def hit_sample(self, names, max_events: int = 2000) -> dict:
+        """Flat per-hit values over the head of the file (slider domains and the
+        base the hit quantiles are taken over); ``{}`` if the reader has none."""
+        sample = getattr(self.reader, "hit_sample", None)
+        return sample(names, max_events) if sample else {}
+
     def passing(self, cut_model) -> np.ndarray:
         """Tree-entry indices passing ``cut_model`` (all events if empty)."""
         if cut_model is None or cut_model.is_empty:
@@ -74,6 +86,7 @@ class EventDataset:
             hg=np.asarray(hits.get("hit_hg", []), dtype=float),
             lg=np.asarray(hits.get("hit_lg", []), dtype=float),
             metrics=row,
+            hits={name: np.asarray(values) for name, values in hits.items()},
             tracks=tracks,
         )
 
