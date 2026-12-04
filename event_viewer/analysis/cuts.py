@@ -40,6 +40,17 @@ The percentiles are resolved at ``mask()`` time rather than being frozen into a
 value when the cut is created, because the reference sample depends on the MIP
 threshold: moving that slider would otherwise leave a stale number silently
 claiming to be a percentile it no longer is.
+
+Per-hit cuts
+------------
+The same :class:`Cut` also runs over a *per-hit* table (one row per hit of one
+event -- the Event tab's hit filters). There the rows being filtered are a single
+event's hits while the percentiles must come from a file-level sample: "the top
+10% of hits" has to mean the same thing in every event, or the slider would
+re-scale itself at each click of *Next*. That is what the ``reference`` argument
+of :meth:`Cut.mask` is for -- the frame the quantiles are taken over, defaulting
+to the frame being filtered (the per-event case, where the two are the same
+table).
 """
 
 from __future__ import annotations
@@ -95,10 +106,18 @@ class Cut:
                            min(max(float(self.hi), 0.0), 1.0)))
         return float(np.quantile(col, qlo)), float(np.quantile(col, qhi))
 
-    def mask(self, df: pd.DataFrame) -> np.ndarray:
+    def mask(self, df: pd.DataFrame, reference: pd.DataFrame = None) -> np.ndarray:
+        """Rows of ``df`` inside this cut.
+
+        ``reference`` is the frame a ``mode="quantile"`` cut takes its
+        percentiles over; it defaults to ``df`` itself. The two differ only for
+        the per-hit filters, where ``df`` is one event's hits and ``reference``
+        the file-level sample the percentiles must be comparable across.
+        """
         if self.variable not in df.columns:
             return np.ones(len(df), dtype=bool)
-        edges = self.resolve_range(df)
+        ref = df if reference is None else reference
+        edges = self.resolve_range(ref)
         if edges is None:
             return np.zeros(len(df), dtype=bool)
         lo, hi = edges
@@ -127,26 +146,31 @@ class CutModel:
         return [c for c in self.cuts if c.invert]
 
     # ----------------------------------------------------------- selection --
-    def mask(self, df: pd.DataFrame) -> np.ndarray:
-        """Boolean mask: passes every plain cut, fails the inverted group."""
+    def mask(self, df: pd.DataFrame, reference: pd.DataFrame = None) -> np.ndarray:
+        """Boolean mask: passes every plain cut, fails the inverted group.
+
+        ``reference`` is forwarded to every cut as the frame its quantiles are
+        resolved against (see :meth:`Cut.mask`); ``None`` means ``df`` itself.
+        """
         keep = np.ones(len(df), dtype=bool)
         for cut in self.cuts:
             if not cut.invert:
-                keep &= cut.mask(df)
+                keep &= cut.mask(df, reference)
 
         inverted = self.inverted
         if inverted:
             group = np.ones(len(df), dtype=bool)
             defined = np.ones(len(df), dtype=bool)
             for cut in inverted:
-                group &= cut.mask(df)
+                group &= cut.mask(df, reference)
                 defined &= cut.defined(df)
             keep &= defined & ~group
         return keep
 
-    def passing_indices(self, df: pd.DataFrame) -> np.ndarray:
+    def passing_indices(self, df: pd.DataFrame,
+                        reference: pd.DataFrame = None) -> np.ndarray:
         """Integer positions (tree entries) of events passing the selection."""
-        return np.flatnonzero(self.mask(df))
+        return np.flatnonzero(self.mask(df, reference))
 
     # -------------------------------------------------------- (de)serialise --
     def to_store(self) -> List[dict]:

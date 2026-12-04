@@ -23,6 +23,8 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from .energy_color import EnergyColor
+
 N_COLS = 4
 
 # Flat colourscale for the inactive pad grid: one grey, whatever the z value.
@@ -66,7 +68,22 @@ class LayerGrid2D:
         self.n_layers = detector.geometry.n_slab_positions
         self.n_rows = int(np.ceil(self.n_layers / N_COLS))
 
-    def build(self, event, color_clip: bool = True) -> go.Figure:
+    def build(self, event, color_clip: bool = True, dim_mask=None,
+              dim_opacity: float = 0.12, log_color: bool = False) -> go.Figure:
+        """The 4x4 grid for one event.
+
+        ``dim_mask`` (``True`` = fade) mirrors the 3-D scene's hit filters: the
+        rejected hits go into a second, near-transparent ``Heatmap`` per layer
+        instead of being dropped, so the lateral spread they occupied is still
+        visible around whatever core survives. Both heatmaps share the colour
+        range of *all* the hits, so a pad's colour does not change when the
+        filter moves -- only its opacity. ``dim_opacity = 0`` hides them.
+        Slightly less transparent than the 3-D ghost: a flat cell seen head-on
+        disappears sooner than a pad in perspective.
+
+        ``log_color`` colours by ``log10(E)`` (see :mod:`.energy_color`); the
+        hover keeps showing the energy itself.
+        """
         fig = make_subplots(
             rows=self.n_rows, cols=N_COLS,
             subplot_titles=[f"layer {s}" for s in range(self.n_layers)],
@@ -74,23 +91,30 @@ class LayerGrid2D:
         )
 
         energy = event.energy if event is not None else np.empty(0)
-        if color_clip:
-            cmax = float(np.nanmax(energy)) if energy.size else 1.0
-            cmin = 0.0
-        else:
-            cmin = float(np.nanmin(energy)) if energy.size else 0.0
-            cmax = float(np.nanmax(energy)) if energy.size else 1.0
-        if cmax <= cmin:
-            cmax = cmin + 1.0
+        color = EnergyColor(energy, color_clip, log_color)
 
-        # Per-layer hit lookup.
-        hit_by_layer = {}
+        # Per-layer hit lookup, split into the kept hits and the faded ones.
+        hit_by_layer, dim_by_layer = {}, {}
         if event is not None and event.n_hits:
+            dim = np.zeros(event.n_hits, dtype=bool)
+            if dim_mask is not None:
+                candidate = np.asarray(dim_mask, dtype=bool)
+                if candidate.size == event.n_hits:
+                    dim = candidate
             for s in np.unique(event.slab):
                 mask = event.slab == s
-                hit_by_layer[int(s)] = (event.x[mask], event.y[mask],
-                                        event.energy[mask])
+                keep = mask & ~dim
+                if keep.any():
+                    hit_by_layer[int(s)] = (event.x[keep], event.y[keep],
+                                            event.energy[keep])
+                faded = mask & dim
+                if faded.any() and dim_opacity > 0:
+                    dim_by_layer[int(s)] = (event.x[faded], event.y[faded],
+                                            event.energy[faded])
 
+        # One colour bar for the whole grid, on the first layer with kept hits
+        # (not always layer 0: a shower can start deeper).
+        scale_slab = min(hit_by_layer) if hit_by_layer else None
         wafers = self.detector.wafer_rects
         for slab in range(self.n_layers):
             row, col = divmod(slab, N_COLS)
@@ -107,15 +131,29 @@ class LayerGrid2D:
                                    np.zeros(len(pads))),
                     colorscale=PAD_GREY, zmin=0.0, zmax=1.0, showscale=False,
                     hoverinfo="skip"), row=row, col=col)
+            if slab in dim_by_layer:
+                dx, dy, de = dim_by_layer[slab]
+                cells = _cell_matrix(grid, dx, dy, de)
+                fig.add_trace(go.Heatmap(
+                    x=x_edges, y=y_edges, z=color.transform(cells),
+                    customdata=cells,
+                    colorscale=self.colorscale, zmin=color.cmin, zmax=color.cmax,
+                    showscale=False, opacity=float(dim_opacity),
+                    hoverongaps=False,
+                    hovertemplate="E = %{customdata:.2f} MIP (filtered out)"
+                                  "<extra></extra>"),
+                    row=row, col=col)
             if slab in hit_by_layer:
                 hx, hy, he = hit_by_layer[slab]
+                cells = _cell_matrix(grid, hx, hy, he)
                 fig.add_trace(go.Heatmap(
-                    x=x_edges, y=y_edges, z=_cell_matrix(grid, hx, hy, he),
-                    colorscale=self.colorscale, zmin=cmin, zmax=cmax,
-                    showscale=(slab == 0),
-                    colorbar=dict(title="E [MIP]", x=1.02),
+                    x=x_edges, y=y_edges, z=color.transform(cells),
+                    customdata=cells,
+                    colorscale=self.colorscale, zmin=color.cmin, zmax=color.cmax,
+                    showscale=(slab == scale_slab),
+                    colorbar=color.colorbar(x=1.02),
                     hoverongaps=False,
-                    hovertemplate="E = %{z:.2f} MIP<extra></extra>"),
+                    hovertemplate="E = %{customdata:.2f} MIP<extra></extra>"),
                     row=row, col=col)
             # Drawn last so the outlines stay on top of the filled cells.
             if wafers:
