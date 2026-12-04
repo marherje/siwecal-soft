@@ -36,7 +36,7 @@ import pytest
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 COMPACT = os.path.join(REPO_ROOT, "simulation", "geometry", "SND_compact.xml")
-DISPLAY_DIR = os.path.join(REPO_ROOT, "event_display")
+DISPLAY_DIR = os.path.join(REPO_ROOT, "event_display", "sim")
 DISPLAY_CONFIG = os.path.join(DISPLAY_DIR, "detector_config.json")
 MAPPINGS = os.path.join(REPO_ROOT, "common", "mappings")
 
